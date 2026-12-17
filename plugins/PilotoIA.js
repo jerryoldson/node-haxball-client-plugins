@@ -1,7 +1,9 @@
 /*
- * PilotoIA — piloto automático para node-haxball-client                      v1.3.1
+ * PilotoIA — piloto automático para node-haxball-client                      v1.4
  * ------------------------------------------------------------------------------
- * Una IA juega con tu jugador en la sala en la que estés (como host o como invitado):
+ * Una IA juega con tu jugador en la sala en la que estés (como host o como invitado).
+ * v1.4: su forma de ubicarse y de decidir (tirar, pasar, llevarla, despejar) se ajustó con datos de
+ * partidos reales de Futsal x5 (posiciones y patadas de jugadores humanos, tick por tick).
  * cancha clásica, futsal, x3, x5, x7... lee los arcos, los límites y la velocidad de cada mapa.
  * Es VISIBLE a propósito: mientras está activa tu avatar pasa a ser 🤖 y se avisa en el chat
  * que está jugando un bot, así los demás saben que no sos vos.
@@ -25,7 +27,7 @@ module.exports = function(API){
 
   Object.setPrototypeOf(this, Plugin.prototype);
   Plugin.call(this, "PilotoIA", true, {
-    version: "1.3.1",
+    version: "1.4",
     author: "@prodsvnto",
     description: `Una IA juega por vos ("#ia on" / "#ia off") en cualquier sala. Modos normal/1v1/defensor/arquero, pases, paredes y olé configurables. Mientras juega, tu avatar es 🤖 y se avisa en el chat que es un bot.`,
     allowFlags: AllowFlags.CreateRoom | AllowFlags.JoinRoom
@@ -44,18 +46,24 @@ module.exports = function(API){
 
   const that = this, BOT_AVATAR = "🤖", REMIND_MS = 90000, MODOS = ["normal", "1v1", "defensor", "arquero"];
 
-  // ===================== CEREBRO DE LA IA =====================
+  // ===================== CEREBRO DE LA IA (v2: aprendido de partidos reales) =====================
   // createBrain(getCfg) -> { decide(state, myId) -> {x,y,kick,...} | null, notifyKick() }
   // getCfg() -> { modo: "normal"|"1v1"|"defensor"|"arquero", pase: 0-100, pared: 0-100, ole: 0-100 }
   function createBrain(getCfg){
     getCfg = getCfg || function(){ return {}; };
+    // Formación aprendida de partidos de Futsal x5: para cada zona de la pelota (6 franjas a lo largo × 3 a lo ancho)
+    // y posesión (0 nuestra, 1 rival, 2 suelta), 4 lugares (avance, lateral) relativos a la pelota, normalizados.
+    var FORM = {"3,1,0":[-0.299,0.037,0.006,0.418,-0.003,-0.395,0.187,0.015],"2,1,0":[-0.198,0.023,0.111,0.429,0.092,-0.444,0.27,-0.106],"3,0,0":[-0.354,0.473,-0.028,0.696,0.057,0.04,0.144,0.41],"3,2,0":[-0.312,-0.559,-0.135,-0.215,0.024,-0.696,0.193,-0.125],"4,1,0":[-0.393,-0.104,-0.156,0.294,0.004,-0.328,0.127,0.217],"1,1,0":[-0.038,-0.111,0.128,0.428,0.239,-0.408,0.341,0.114],"2,0,0":[-0.257,0.367,-0.005,0.723,0.13,0.059,0.239,0.424],"2,2,0":[-0.227,-0.418,0.195,-0.074,-0.016,-0.729,0.213,-0.51],"4,0,0":[-0.417,0.464,-0.001,0.691,0.087,0.067,-0.076,0.327],"4,2,0":[-0.378,-0.553,-0.198,-0.22,-0.006,-0.678,0.147,-0.103],"5,1,0":[-0.587,0.06,-0.098,0.248,-0.094,-0.431,-0.185,-0.128],"0,1,0":[0.11,-0.262,0.161,0.301,0.422,-0.207,0.396,0.138],"1,0,0":[-0.159,0.567,0.185,0.633,0.191,0.044,0.21,0.306],"1,2,0":[0.015,-0.276,0.256,-0.084,-0.067,-0.678,0.266,-0.564],"5,0,0":[-0.622,0.508,-0.152,0.603,-0.184,0.094,-0.124,0.339],"5,2,0":[-0.589,-0.488,-0.14,-0.069,-0.16,-0.593,-0.18,-0.339],"0,0,0":[0.018,0.571,0.31,0.605,0.176,0.038,0.295,0.295],"0,2,0":[0.011,-0.538,0.125,-0.035,0.22,-0.473,0.411,-0.25],"3,1,1":[-0.294,-0.09,-0.423,0.136,-0.101,-0.285,-0.143,0.305],"2,1,1":[0.032,-0.004,-0.37,0.013,-0.138,-0.281,-0.133,0.254],"3,0,1":[-0.461,0.375,-0.213,0.636,-0.182,0.112,0.043,0.507],"3,2,1":[-0.412,-0.504,-0.242,-0.174,-0.039,-0.649,0.057,-0.148],"4,1,1":[-0.284,-0.037,-0.598,0.08,-0.208,-0.299,-0.239,0.344],"1,1,1":[0.193,0.021,-0.253,-0.007,-0.052,-0.297,-0.084,0.297],"2,0,1":[-0.325,0.329,-0.182,0.601,0.073,0.136,0.082,0.562],"2,2,1":[0.17,-0.38,-0.343,-0.431,-0.047,-0.664,-0.106,-0.107],"4,0,1":[-0.085,0.409,-0.547,0.429,-0.253,0.069,-0.199,0.648],"4,2,1":[-0.482,-0.499,-0.328,-0.143,-0.124,-0.606,-0.068,-0.125],"5,1,1":[-0.323,-0.013,-0.697,0.036,-0.295,-0.319,-0.274,0.315],"0,1,1":[0.38,0.116,-0.081,-0.128,0.182,-0.003,-0.031,0.273],"1,0,1":[-0.172,0.163,-0.236,0.497,0.173,0.253,0.052,0.632],"1,2,1":[0.194,-0.292,-0.238,-0.489,0.042,-0.64,-0.128,-0.157],"5,0,1":[-0.291,0.294,-0.694,0.395,-0.194,0.033,-0.163,0.53],"5,2,1":[-0.286,-0.33,-0.644,-0.436,-0.212,-0.583,-0.2,-0.057],"0,0,1":[0.105,0.082,0.017,0.449,0.305,0.434,0.025,0.634],"0,2,1":[0.358,-0.388,-0.005,-0.638,0.061,-0.419,0.085,-0.104],"3,1,2":[-0.348,-0.109,-0.24,0.213,-0.024,-0.299,0.073,0.306],"2,1,2":[-0.247,-0.088,-0.13,0.315,0.079,-0.356,0.169,0.154],"3,0,2":[-0.404,0.441,-0.085,0.737,-0.08,0.132,0.091,0.493],"3,2,2":[-0.374,-0.508,-0.205,-0.139,-0.038,-0.73,0.108,-0.322],"4,1,2":[-0.406,-0.132,-0.317,0.186,-0.07,-0.29,-0.03,0.311],"1,1,2":[-0.086,-0.312,-0.108,0.229,0.23,-0.193,0.228,0.23],"2,0,2":[-0.261,0.337,-0.098,0.704,0.134,0.137,0.158,0.575],"2,2,2":[-0.282,-0.377,0.11,-0.122,-0.124,-0.686,0.167,-0.571],"4,0,2":[-0.499,0.403,-0.227,0.544,-0.144,0.113,0.001,0.643],"4,2,2":[-0.43,-0.571,-0.307,-0.276,-0.07,-0.693,-0.04,-0.136],"5,1,2":[-0.656,0.006,-0.276,-0.031,-0.286,-0.349,-0.243,0.328],"0,1,2":[0.246,-0.306,0.068,0.048,0.453,0.026,0.199,0.354],"1,0,2":[-0.184,0.448,0.037,0.716,0.176,0.13,0.258,0.461],"1,2,2":[-0.173,-0.333,0.198,-0.132,-0.02,-0.694,0.254,-0.533],"5,0,2":[-0.685,0.462,-0.289,0.422,-0.256,0.104,-0.173,0.653],"5,2,2":[-0.672,-0.466,-0.254,-0.402,-0.243,-0.679,-0.256,-0.1],"0,0,2":[0.06,0.428,0.138,0.675,0.24,0.11,0.422,0.453],"0,2,2":[0.016,-0.623,0.162,-0.13,0.279,-0.587,0.396,-0.299]};
+
+    var FU = 6, FV = 3;
     var vmax = 2.4, kickCooldown = 0, lastKick = false, lastBallSpeed = 0, prevTeam = 0, kickHeld = 0;
     var stuck = 0, stuckSide = 1, hist = [], retreat = 0, poss = null, lostTicks = 0, geomFor = null, geom = null;
     var rnd = Math.random, kickSpeed = 5, DAMP = 0.96, heldDir = -1, heldTicks = 0, prevIn = { x: 0, y: 0 }, cruise = -1;
+    var action = null, actionTicks = 0, mySlot = -1, slotT = null;
     function len(x, y){ return Math.sqrt(x*x+y*y); }
     function clamp(v, a, b){ return v<a ? a : v>b ? b : v; }
 
-    // ---- geometría de la cancha, leída del mapa (sirve para cualquier sala: x3, x5, x7, futsal...) ----
+    // ---- geometría de la cancha, leída del mapa ----
     function readGeometry(st, ball){
       var g = { goals: { 1: null, 2: null }, W: st.width || 400, H: st.height || 200 };
       (st.goals || []).forEach(function(go){
@@ -92,7 +100,6 @@ module.exports = function(API){
       if (!opp.p0){ opp.p0 = { x: opp.x, y: -40 }; opp.p1 = { x: opp.x, y: 40 }; }
       return { own: own, opp: opp };
     }
-    // trayectoria aproximada de la pelota con rebotes en los laterales
     function predict(ball, n){
       var W = geom.Wb, H = geom.Hb - ball.radius, px = ball.pos.x, py = ball.pos.y, vx = ball.speed.x, vy = ball.speed.y, d = ball.damping || 0.99, pts = [];
       for (var k=0;k<n;k++){
@@ -109,15 +116,6 @@ module.exports = function(API){
       }
       return pts.length;
     }
-    function laneClear(ax, ay, bx, by, opps, margin){
-      var vx = bx-ax, vy = by-ay, vl = len(vx, vy) || 1;
-      for (var i=0;i<opps.length;i++){
-        var ox = opps[i].pos.x-ax, oy = opps[i].pos.y-ay, along = (ox*vx+oy*vy)/vl;
-        if (along < 0 || along > vl) continue;
-        if (Math.abs(ox*vy-oy*vx)/vl < opps[i].radius + margin) return false;
-      }
-      return true;
-    }
 
     function decide(state, myId){
       var gs = state.gameState, players = state.players || [], me = null;
@@ -128,40 +126,119 @@ module.exports = function(API){
       if (geomFor!==state.stadium){ geomFor = state.stadium; geom = readGeometry(state.stadium, ball); hist = []; }
       var cfg = getCfg() || {}, modo = cfg.modo || "normal";
       var teamId = me.team.id;
-      if (teamId!==prevTeam){ prevTeam = teamId; kickCooldown = 0; poss = null; }
+      if (teamId!==prevTeam){ prevTeam = teamId; kickCooldown = 0; poss = null; action = null; mySlot = -1; }
       var Wb = geom.Wb, Hb = geom.Hb, md = me.disc, r = md.radius, rb = ball.radius, reach = r + rb;
       var G = goalsOf(teamId), O = G.own, T = G.opp, pos = md.pos, vel = md.speed;
       var fwdx = T.x-O.x, fwdy = T.y-O.y, fwl = len(fwdx, fwdy) || 1; fwdx /= fwl; fwdy /= fwl;
+      var sgn = fwdx >= 0 ? 1 : -1;
+      var B = ball.pos;
 
-      // velocidad máxima real de esta sala (cada mapa tiene su física)
-      // se mide solo corriendo libre (misma tecla un rato, sin nadie cerca): los choques no cuentan
+      // velocidad máxima de esta sala: se mide corriendo libre (los choques no cuentan)
       var mySpeed = len(vel.x, vel.y), alone = true;
       players.forEach(function(p){ if (p.id!==myId && p.disc && len(p.disc.pos.x-pos.x, p.disc.pos.y-pos.y) < 60) alone = false; });
-      if (len(ball.pos.x-pos.x, ball.pos.y-pos.y) < 50) alone = false;
-      if (alone && heldTicks > 45 && (prevIn.x || prevIn.y)) vmax = clamp(Math.max(vmax*0.999, mySpeed*(prevIn.x && prevIn.y ? 1 : 1)), 1.2, 6);
+      if (len(B.x-pos.x, B.y-pos.y) < 50) alone = false;
+      if (alone && heldTicks > 45 && (prevIn.x || prevIn.y)) vmax = clamp(Math.max(vmax*0.999, mySpeed), 1.2, 6);
 
-      var bs = len(ball.speed.x, ball.speed.y), gapNow = len(ball.pos.x-pos.x, ball.pos.y-pos.y) - reach;
+      var bs = len(ball.speed.x, ball.speed.y), gapNow = len(B.x-pos.x, B.y-pos.y) - reach;
       if (lastKick && bs > lastBallSpeed + 1.5 && gapNow < 12){ kickCooldown = 5; kickSpeed = kickSpeed*0.7 + bs*0.3; }
       lastBallSpeed = bs;
       if (kickCooldown > 0) kickCooldown--;
 
-      var pts = predict(ball, 120), myT = interceptTime(md, pts, reach), mateBest = 1e9, oppBest = 1e9, mates = [], opps = [];
+      // ---- quién llega antes, quién la tiene ----
+      var HZ = 240, pts = predict(ball, HZ), myT = interceptTime(md, pts, reach);
+      var mates = [], opps = [], mateBest = 1e9, mateBestId = -1, oppBest = 1e9, owner = null, ownerGap = 1e9;
       players.forEach(function(p){
-        if (p.id===myId || !p.disc || !p.team || p.team.id===0) return;
+        if (!p.disc || !p.team || p.team.id===0) return;
+        var g = len(p.disc.pos.x-B.x, p.disc.pos.y-B.y) - p.disc.radius - rb;
+        if (g < ownerGap){ ownerGap = g; owner = p; }
+        if (p.id===myId) return;
         var t = interceptTime(p.disc, pts, p.disc.radius + rb);
-        if (p.team.id===teamId){ mateBest = Math.min(mateBest, t); mates.push(p.disc); }
-        else { oppBest = Math.min(oppBest, t); opps.push(p.disc); }
+        if (p.team.id===teamId){ mates.push({ id: p.id, d: p.disc, t: t }); if (t < mateBest || (t===mateBest && p.id < mateBestId)){ mateBest = t; mateBestId = p.id; } }
+        else { opps.push(p.disc); oppBest = Math.min(oppBest, t); }
       });
+      var possState = ownerGap > 12 ? 2 : (owner.team.id===teamId ? 0 : 1);
       var I = pts[Math.min(myT, pts.length-1)];
       var ownDist = len(I.x-O.x, I.y-O.y), danger = ownDist < Wb*0.45;
-      var ballProg = (ball.pos.x-O.x)*fwdx + (ball.pos.y-O.y)*fwdy; // 0 = arco propio, fwl = arco rival
+      var ballProg = (B.x-O.x)*fwdx + (B.y-O.y)*fwdy;
+      // ¿la pelota, tal como va, entra en nuestro arco?
+      var threat = null, ogx0 = O.p1.x-O.p0.x, ogy0 = O.p1.y-O.p0.y, ogl0 = len(ogx0, ogy0) || 1;
+      for (var kq=1; kq<HZ; kq+=2){
+        var pq = pts[kq], prq = (pq.x-O.x)*fwdx + (pq.y-O.y)*fwdy;
+        if (prq <= rb){ var latq = Math.abs(((pq.x-O.x)*ogx0 + (pq.y-O.y)*ogy0)/ogl0); if (latq < ogl0/2 + rb + 4) threat = { k: kq, x: pq.x, y: pq.y }; break; }
+      }
+      var nearOpp = 1e9, nearOppDisc = null;
+      opps.forEach(function(o){ var d = len(o.pos.x-B.x, o.pos.y-B.y) - o.radius - rb; if (d < nearOpp){ nearOpp = d; nearOppDisc = o; } });
+      var amFirst = myT < mateBest || (myT===mateBest && myId < mateBestId);
+      if (myT >= HZ && mateBest >= HZ){
+        // nadie la alcanza pronto: va el más cercano al lugar donde la pelota va a frenar
+        var E = pts[HZ-1], myE = len(E.x-pos.x, E.y-pos.y), bestE = 1e9, bestEId = 1e9;
+        players.forEach(function(p){ if (p.id!==myId && p.disc && p.team && p.team.id===teamId){ var e = len(E.x-p.disc.pos.x, E.y-p.disc.pos.y); if (e < bestE || (e===bestE && p.id < bestEId)){ bestE = e; bestEId = p.id; } } });
+        amFirst = myE < bestE || (myE===bestE && myId < bestEId);
+      }
 
-      // ---- al ganar la pelota se sortea la jugada: pase / pared / olé / tiro ----
+      // ---- utilidades de tiro y pase ----
+      function travelTicks(d){
+        var db = ball.damping || 0.99, x = d*(1-db)/kickSpeed;
+        return x >= 0.95 ? 1e9 : Math.log(1-x)/Math.log(db);
+      }
+      function safeLane(ax, ay, bx, by, t0, ignoreNearGoal){
+        var d = len(bx-ax, by-ay) || 1, vx = (bx-ax)/d, vy = (by-ay)/d, safe = 1e9;
+        for (var j=0;j<opps.length;j++){
+          var o = opps[j], ox = o.pos.x-ax, oy = o.pos.y-ay, along = clamp(ox*vx+oy*vy, 0, d);
+          var perp = len(ox - vx*along, oy - vy*along) - o.radius - rb;
+          safe = Math.min(safe, Math.max(0, perp)/(vmax*0.9) - (t0 + travelTicks(along) + 2));
+        }
+        return safe;
+      }
+      function aimGoal(fx, fy){
+        var best = null, bestScore = -1e9;
+        for (var a=0;a<7;a++){
+          var f = 0.12 + a*(0.76/6), ax = T.p0.x + (T.p1.x-T.p0.x)*f, ay = T.p0.y + (T.p1.y-T.p0.y)*f;
+          var sc = Math.min(safeLane(fx, fy, ax, ay, 0), 40) - Math.abs(f-0.5)*6;
+          if (!(sc <= bestScore)){ bestScore = sc; best = { x: ax, y: ay, safe: isFinite(sc) ? sc : 0 }; }
+        }
+        return best || { x: T.x, y: T.y, safe: 0 };
+      }
+      function aimPass(fx, fy){
+        var best = null, bestScore = -1e9;
+        mates.forEach(function(mt){
+          var m = mt.d, lx = m.pos.x, ly = m.pos.y, t = 0;
+          for (var it=0; it<3; it++){
+            t = travelTicks(len(lx-fx, ly-fy)); if (t > 200) break;
+            var lead = Math.min(t, 60)*0.7;
+            lx = m.pos.x + m.speed.x*lead; ly = m.pos.y + m.speed.y*lead;
+          }
+          lx = clamp(lx, -Wb+15, Wb-15); ly = clamp(ly, -Hb+15, Hb-15);
+          var d = len(lx-fx, ly-fy);
+          if (d < 55 || t > 150) return;
+          var marked = 1e9; opps.forEach(function(o){ marked = Math.min(marked, len(o.pos.x-lx, o.pos.y-ly)); });
+          var gain = ((lx-O.x)*fwdx + (ly-O.y)*fwdy) - ballProg;
+          var safe = safeLane(fx, fy, lx, ly, 0);
+          if (safe >= -6){
+            var sc = gain*0.6 - d*0.1 + Math.min(marked, 120)*0.8 + Math.min(safe, 30);
+            if (sc > bestScore){ bestScore = sc; best = { x: lx, y: ly, gain: gain, safe: safe, marked: marked, bank: false }; }
+          }
+          else {
+            var side = ly >= fy ? 1 : -1, wy = side*(Hb - rb), my2 = 2*wy - ly;
+            var kx = fx + (lx-fx)*((wy-fy)/((my2-fy)||1)), legs = len(kx-fx, wy-fy) + len(lx-kx, ly-wy);
+            if (Math.abs(kx) < Wb-20 && legs < Wb*1.2){
+              var s1 = safeLane(fx, fy, kx, wy, 0), s2 = safeLane(kx, wy, lx, ly, travelTicks(len(kx-fx, wy-fy)));
+              if (Math.min(s1, s2) >= 2){
+                var sc2 = gain*0.6 - legs*0.12 + Math.min(marked, 120)*0.8 - 40;
+                if (sc2 > bestScore){ bestScore = sc2; best = { x: lx, y: my2, gain: gain, safe: Math.min(s1, s2), marked: marked, bank: true }; }
+              }
+            }
+          }
+        });
+        return best;
+      }
+
+      // ---- plan especial sorteado al ganar la pelota (pase / pared / olé), según la configuración ----
       var haveBall = gapNow < 9 && myT <= oppBest + 2;
       if (haveBall){
         lostTicks = 0;
         if (!poss){
-          poss = { plan: "tiro", t: 0 };
+          poss = { plan: "auto", t: 0 };
           if (modo!=="arquero" && !danger){
             if (modo!=="1v1" && mates.length && rnd()*100 < (cfg.pase||0)) poss.plan = "pase";
             else if (rnd()*100 < (cfg.pared||0)) poss.plan = "pared";
@@ -169,241 +246,334 @@ module.exports = function(API){
           }
         }
         poss.t++;
-        if (poss.plan==="ole" && poss.t > 170) poss.plan = "tiro";
+        if (poss.plan==="ole" && poss.t > 170) poss.plan = "auto";
+        if (poss.plan==="pase" && poss.t > 90) poss.plan = "auto";
       }
       else if (poss && ++lostTicks > 25) poss = null;
-      var plan = poss ? poss.plan : "tiro";
+      var plan = poss ? poss.plan : "auto";
 
-      function aimGoal(){
-        var best = null, bestScore = -1e9;
-        for (var a=0;a<5;a++){
-          var f = 0.15 + a*0.175, ax = T.p0.x + (T.p1.x-T.p0.x)*f, ay = T.p0.y + (T.p1.y-T.p0.y)*f;
-          var vx = ax-I.x, vy = ay-I.y, vl = len(vx, vy) || 1, score = 0;
-          opps.forEach(function(o){
-            var ox = o.pos.x-I.x, oy = o.pos.y-I.y, along = (ox*vx+oy*vy)/vl;
-            if (along < 0 || along > vl) return;
-            score -= Math.max(0, 60 - Math.abs(ox*vy-oy*vx)/vl);
-          });
-          score -= Math.abs(f-0.5)*10;
-          if (score > bestScore){ bestScore = score; best = { x: ax, y: ay }; }
+      // ---- rol: el que llega primero de su equipo va a la pelota; el resto ocupa la formación ----
+      var engage;
+      if (modo==="arquero") engage = ownDist < Wb*0.4 && myT <= oppBest + 10 && myT <= mateBest + 4;
+      else if (modo==="defensor") engage = amFirst && ballProg < fwl*0.55;
+      else if (modo==="1v1") engage = true;
+      else engage = amFirst;
+      // apoyo cercano: si el rival tiene la pelota y soy el segundo, también presiono para cerrar
+      if (!engage && modo==="normal" && possState===1 && mates.length && myT < 60 && myT <= mateBest + 25){
+        var second = 0; mates.forEach(function(mt){ if (mt.t < myT || (mt.t===myT && mt.id < myId)) second++; });
+        if (second===1 && ballProg < fwl*0.6) engage = "apoyo";
+      }
+      if (retreat > 0) engage = false;
+      var blockPt = null;
+      if (threat && modo!=="arquero"){
+        // buscar el primer punto del camino de la pelota (antes del arco) al que llego a tiempo
+        for (var kb=0; kb<threat.k; kb++){
+          var pb = pts[kb], db = len(pb.x-pos.x, pb.y-pos.y) - reach;
+          if (db <= vmax*kb*0.9 + 3){ blockPt = pb; break; }
         }
-        return best;
+        if (!blockPt){ var gl2 = len(threat.x-pos.x, threat.y-pos.y); if (gl2 < 260) blockPt = { x: threat.x - fwdx*(r+4), y: threat.y }; }
+        if (blockPt) engage = "bloqueo";
       }
-      // ticks que tarda la pelota pateada en recorrer d (frena con el damping de la pelota)
-      function travelTicks(d){
-        var db = ball.damping || 0.99, x = d*(1-db)/kickSpeed;
-        return x >= 0.95 ? 1e9 : Math.log(1-x)/Math.log(db);
+
+      var tx, ty, sprint = false, wantKick = false, kickDir = null, kickTol = 0.9, act = "mover";
+
+      if (engage==="bloqueo"){
+        tx = blockPt.x; ty = blockPt.y; sprint = true; act = "bloqueo";
+        // si la toco, sacarla hacia un costado y adelante
+        var bcx = fwdx + (B.y >= 0 ? 0.6 : -0.6)*(-fwdy)*0, bcy = fwdy + (B.y >= 0 ? 0.7 : -0.7); var bcl = len(bcx, bcy) || 1;
+        kickDir = { x: bcx/bcl, y: bcy/bcl }; kickTol = 0.0; wantKick = true;
       }
-      // ¿algún rival llega a cortar una pelota que va de (ax,ay) a (bx,by) saliendo en t0 ticks?
-      function safeLane(ax, ay, bx, by, t0){
-        var d = len(bx-ax, by-ay) || 1, vx = (bx-ax)/d, vy = (by-ay)/d, safe = 1e9;
-        for (var j=0;j<opps.length;j++){
-          var o = opps[j], ox = o.pos.x-ax, oy = o.pos.y-ay, along = clamp(ox*vx+oy*vy, 0, d);
-          var perp = len(ox - vx*along, oy - vy*along) - o.radius - rb;
-          safe = Math.min(safe, Math.max(0, perp)/(vmax*0.9) - (t0 + travelTicks(along) + 3));
+      else if (!engage){
+        if (modo==="arquero"){
+          var gy0 = Math.min(O.p0.y, O.p1.y), gy1 = Math.max(O.p0.y, O.p1.y), cross = B.y;
+          for (var k=0;k<pts.length;k++){ if ((pts[k].x-O.x)*fwdx + (pts[k].y-O.y)*fwdy < r*2){ cross = pts[k].y; break; } }
+          tx = O.x + fwdx*(r+10); ty = clamp(cross*0.85 + B.y*0.15, gy0 + r*0.6, gy1 - r*0.6);
+          sprint = Math.abs(ty-pos.y) > 25;
+          act = "arco";
         }
-        return safe;
+        else {
+          var S = slotTarget();
+          tx = S.x; ty = S.y; act = "formación";
+          if (modo==="defensor"){ var p2 = (tx-O.x)*fwdx + (ty-O.y)*fwdy; if (p2 > fwl*0.45){ tx -= fwdx*(p2-fwl*0.45); ty -= fwdy*(p2-fwl*0.45); } }
+          sprint = len(tx-pos.x, ty-pos.y) > 160;
+        }
       }
-      function aimPass(){
-        // pase al pie: al lugar donde va a estar el compañero cuando llegue la pelota
-        var best = null, bestScore = -1e9, bx0 = ball.pos.x, by0 = ball.pos.y;
-        mates.forEach(function(m){
-          var lx = m.pos.x, ly = m.pos.y, t = 0;
-          for (var it=0; it<3; it++){
-            t = travelTicks(len(lx-bx0, ly-by0)); if (t > 200) break;
-            var lead = Math.min(t, 60)*0.7;                    // el receptor también va hacia la pelota
-            lx = m.pos.x + m.speed.x*lead; ly = m.pos.y + m.speed.y*lead;
-          }
-          lx = clamp(lx, -Wb+15, Wb-15); ly = clamp(ly, -Hb+15, Hb-15);
-          var d = len(lx-bx0, ly-by0);
-          if (d < 60 || t > 150) return;
-          var marked = 1e9; opps.forEach(function(o){ marked = Math.min(marked, len(o.pos.x-lx, o.pos.y-ly)); });
-          var prog = (lx-O.x)*fwdx + (ly-O.y)*fwdy;
-          var safe = safeLane(bx0, by0, lx, ly, 0);
-          if (safe >= 0){
-            var sc = prog - d*0.25 + Math.min(marked, 120)*0.8 + Math.min(safe, 30);
-            if (sc > bestScore){ bestScore = sc; best = { x: lx, y: ly, bank: false }; }
-          }
-          else {
-            // directo está tapado: probar una pared contra el lateral (solo si ese camino está libre)
-            var side = ly >= by0 ? 1 : -1, wy = side*(Hb - rb), my2 = 2*wy - ly;
-            var kx = bx0 + (lx-bx0)*((wy-by0)/((my2-by0)||1)), legs = len(kx-bx0, wy-by0) + len(lx-kx, ly-wy);
-            if (Math.abs(kx) < Wb-20 && legs < Wb*1.2){
-              var s1 = safeLane(bx0, by0, kx, wy, 0), s2 = safeLane(kx, wy, lx, ly, travelTicks(len(kx-bx0, wy-by0)));
-              if (Math.min(s1, s2) >= 2){
-                var sc2 = prog - legs*0.3 + Math.min(marked, 120)*0.8 - 40;   // preferimos el pase directo
-                if (sc2 > bestScore){ bestScore = sc2; best = { x: lx, y: my2, bank: true, rx: lx, ry: ly }; }
-              }
+      else if ((possState===1 && oppBest + 3 < myT) || engage==="apoyo"){
+        // ---- presión: el rival tiene la pelota ----
+        act = "presión";
+        var ogx = B.x-O.x, ogy = B.y-O.y, ogl = len(ogx, ogy) || 1;
+        var gsd = engage==="apoyo" ? reach + 70 : reach + 16;       // a qué distancia pararse, del lado de nuestro arco
+        tx = B.x - ogx/ogl*gsd; ty = B.y - ogy/ogl*gsd;
+        if (engage==="apoyo" && nearOppDisc){ tx = tx*0.6 + (B.x + (O.x-B.x)*0.25)*0.4; ty = ty*0.6 + (B.y + (O.y-B.y)*0.25)*0.4; }
+        sprint = len(tx-pos.x, ty-pos.y) > 30;
+        // se le escapa la pelota o viene hacia mí: ir a quitarla
+        var carrierGap = owner && owner.team.id!==teamId ? ownerGap : 99;
+        var toward = bs > 0.8 && (ball.speed.x*(pos.x-B.x) + ball.speed.y*(pos.y-B.y)) > 0;
+        if (engage!=="apoyo" && (carrierGap > 7 || toward || gapNow <= carrierGap + 3)){ tx = I.x; ty = I.y; sprint = true; act = "quite"; }
+        // si la toco, sacarla hacia adelante y lejos del rival
+        var ax1 = fwdx*1.0, ay1 = fwdy*1.0;
+        if (nearOppDisc){ var ex = B.x-nearOppDisc.pos.x, ey = B.y-nearOppDisc.pos.y, el = len(ex, ey) || 1; ax1 += ex/el*0.8; ay1 += ey/el*0.8; }
+        var al1 = len(ax1, ay1) || 1; kickDir = { x: ax1/al1, y: ay1/al1 }; kickTol = 0.3; wantKick = true;
+      }
+      else {
+        // ---- con la pelota (o yendo a buscarla primero): elegir la mejor jugada ----
+        var receiving = bs > 2.6 && gapNow > 18 && (ball.speed.x*(pos.x-B.x) + ball.speed.y*(pos.y-B.y)) > -bs*20;
+        var bx0 = (gapNow < 40) ? B.x : I.x, by0 = (gapNow < 40) ? B.y : I.y;
+        var aprx = bx0-pos.x, apry = by0-pos.y, aprl = len(aprx, apry) || 1; aprx /= aprl; apry /= aprl;
+        function alignBonus(dx, dy){ var l = len(dx, dy) || 1, c = (dx*aprx + dy*apry)/l; return c > 0.9 ? 0.12 : c > 0.6 ? 0.05 : c < 0 ? -0.15 : 0; }
+        var opts = [];
+        var goalD = len(T.x-bx0, T.y-by0), shot = aimGoal(bx0, by0);
+        var vShot = goalD < 300 ? 1.0 : goalD < 650 ? 0.85 : goalD < 850 ? 0.55 : goalD < fwl*0.6 ? 0.25 : 0.05;
+        // si el arquero podría llegar, el tiro vale menos, pero cerca del arco se tira igual (al lado más libre)
+        if (shot.safe < 0) vShot *= goalD < 380 ? 0.85 : 0.5 + 0.4*clamp((shot.safe+40)/40, 0, 1);
+        // precisión del tiro: el error permitido es el que todavía mete la pelota lejos del arquero
+        var goalHalf = len(T.p1.x-T.p0.x, T.p1.y-T.p0.y)/2, errAng = Math.max(0.06, Math.atan((goalHalf*0.6)/Math.max(goalD, 1)));
+        opts.push({ n: "tiro", v: vShot + alignBonus(shot.x-bx0, shot.y-by0), x: shot.x, y: shot.y, tol: Math.cos(errAng) });
+        // tiro "ya": si la pelota, pateada ahora mismo, entra al arco lejos del arquero, patear sin acomodarse más
+        if (gapNow < 5 && goalD < fwl*0.45){
+          var cx0 = B.x-pos.x, cy0 = B.y-pos.y, cl0 = len(cx0, cy0) || 1; cx0 /= cl0; cy0 /= cl0;
+          var gnx = T.x - B.x, along0 = cx0*fwdx + cy0*fwdy;
+          if (along0 > 0.3){
+            // punto donde cruza la línea del arco rival
+            var tHit = ((T.x-B.x)*fwdx + (T.y-B.y)*fwdy)/along0, hx0 = B.x + cx0*tHit, hy0 = B.y + cy0*tHit;
+            var gpx = T.p1.x-T.p0.x, gpy = T.p1.y-T.p0.y, gpl = len(gpx, gpy) || 1;
+            var offc = Math.abs(((hx0-T.x)*gpx + (hy0-T.y)*gpy)/gpl);           // distancia al centro del arco a lo largo de la línea
+            if (offc < gpl/2 - rb - 4){
+              var sNow = safeLane(B.x, B.y, hx0, hy0, 0);
+              if (sNow > -20 || goalD < 260) opts.push({ n: "tiro", v: (goalD < 380 ? 1.25 : goalD < 650 ? 0.95 : 0.6) + clamp(sNow, -12, 20)/100, x: hx0, y: hy0, tol: 0.0, now: true });
             }
           }
-        });
-        return best;
-      }
-      function aimWall(){
-        // la pica contra la pared lateral más cercana: apunta al reflejo del arco
-        var side = I.y >= 0 ? 1 : -1, wy = side*(Hb - rb), A = aimGoal();
-        if (Math.abs(A.x - I.x) < 60) return null;
-        return { x: A.x, y: 2*wy - A.y };
-      }
-      var sx, sy, noKick = false, strict = false, passT = null;
-      var clearing = danger && (oppBest < myT + 15 || (modo!=="normal" && modo!=="1v1"));
-      if (clearing){
-        var ax0 = I.x-O.x, ay0 = I.y-O.y, al0 = len(ax0, ay0) || 1;
-        sx = ax0/al0 + fwdx*0.9; sy = ay0/al0 + fwdy*0.9;               // despejar: lejos del arco y hacia adelante
-      }
-      else {
-        var A = null;
-        if (plan==="pase"){
-          A = aimPass(); strict = true; passT = A;
-          // sin pase seguro: seguir llevando la pelota un rato buscando el pase, después tirar
-          if (!A){ strict = false; noKick = true; if (poss.t > 110){ poss.plan = plan = "tiro"; noKick = false; } }
         }
-        if (plan==="pared"){ A = aimWall(); strict = true; if (!A) poss.plan = plan = "tiro"; }
-        if (plan==="ole"){
-          // olé: aguantar la pelota alejándola del rival más cercano, sin patear
-          var no = null, nd = 1e9;
-          opps.forEach(function(o){ var d = len(o.pos.x-I.x, o.pos.y-I.y); if (d < nd){ nd = d; no = o; } });
-          var ex = fwdx*0.5, ey = fwdy*0.5;
-          if (no && nd < 120){ var ox = I.x-no.pos.x, oy = I.y-no.pos.y, ol = len(ox, oy) || 1; ex += ox/ol; ey += oy/ol; }
-          A = { x: I.x + ex*100, y: I.y + ey*100 }; noKick = true;
-        }
-        if (!A) A = aimGoal();
-        sx = A.x-I.x; sy = A.y-I.y;
-      }
-      var sl = len(sx, sy) || 1; sx /= sl; sy /= sl;
-      if ((plan!=="pared" && plan!=="pase") || clearing){
-        if (I.y > Hb-30 && sy > 0) sy *= -0.3; else if (I.y < -Hb+30 && sy < 0) sy *= -0.3;
-        if (Math.abs(I.x) > Wb-30 && Math.abs(I.y) > 70 && sx*I.x > 0) sx *= -0.3;
-        var l2 = len(sx, sy) || 1; sx /= l2; sy /= l2;
-      }
-
-      // ¿un rival tapa la pelota en esa dirección? gambetear por el costado libre
-      var blocked = false;
-      if (!clearing && plan!=="pase"){
-        opps.forEach(function(o){
-          var ox = o.pos.x-I.x, oy = o.pos.y-I.y, along = ox*sx+oy*sy, perp = ox*sy-oy*sx;
-          if (along > 0 && along < 70 && Math.abs(perp) < o.radius+rb+6){
-            blocked = true;
-            var a2 = (perp > 0 ? -1 : 1)*0.95, c2 = Math.cos(a2), s2 = Math.sin(a2), nx2 = sx*c2 - sy*s2, ny2 = sx*s2 + sy*c2;
-            if (Math.abs(I.y + ny2*60) > Hb-10){ a2 = -a2; c2 = Math.cos(a2); s2 = Math.sin(a2); nx2 = sx*c2 - sy*s2; ny2 = sx*s2 + sy*c2; }
-            sx = nx2; sy = ny2;
+        if (modo!=="1v1" && mates.length){
+          var ps = aimPass(bx0, by0);
+          if (ps){
+            var vPass = 0.58 + clamp(ps.gain/700, -0.25, 0.3) + (ps.safe > 10 ? 0.08 : 0) + (ps.marked > 80 ? 0.07 : 0) - (ps.bank ? 0.1 : 0);
+            if (nearOpp < 45) vPass += 0.12;                               // presionado: soltarla
+            opts.push({ n: "pase", v: vPass + alignBonus(ps.x-bx0, ps.y-by0), x: ps.x, y: ps.y, tol: nearOpp < 45 ? 0.88 : 0.93, pass: true });
           }
+        }
+        // tiro picándola en la pared lateral cuando el camino directo está tapado (recurso típico contra defensas cerradas)
+        if (shot.safe < -15 && goalD < 750 && goalD > 220){
+          var wsd = by0 >= 0 ? 1 : -1, wyy = wsd*(Hb - rb), bestW = null;
+          [0.3, 0.5, 0.7].forEach(function(fr){
+            var gx2 = T.p0.x + (T.p1.x-T.p0.x)*fr, gy2 = T.p0.y + (T.p1.y-T.p0.y)*fr, my3 = 2*wyy - gy2;
+            var kx3 = bx0 + (gx2-bx0)*((wyy-by0)/((my3-by0)||1));
+            if (!isFinite(kx3) || Math.abs(kx3) > Wb-40) return;
+            var s1 = safeLane(bx0, by0, kx3, wyy, 0), s2 = safeLane(kx3, wyy, gx2, gy2, travelTicks(len(kx3-bx0, wyy-by0)));
+            var sm = Math.min(s1, s2); if (!bestW || sm > bestW.s) bestW = { s: sm, x: gx2, y: my3 };
+          });
+          if (bestW && bestW.s > -10) opts.push({ n: "tiro pared", v: 0.62 + clamp(bestW.s, -10, 20)/100 + alignBonus(bestW.x-bx0, bestW.y-by0), x: bestW.x, y: bestW.y, tol: 0.95 });
+        }
+        var vDrib = nearOpp > 90 ? 0.52 : nearOpp > 45 ? 0.36 : 0.12;
+        // ¿un rival tapa la pelota de frente en la dirección del tiro? entonces gambetear por el costado libre
+        var frontBlock = null;
+        (function(){
+          var fx = shot.x-bx0, fy = shot.y-by0, fl = len(fx, fy) || 1; fx /= fl; fy /= fl;
+          opps.forEach(function(o){
+            var ox = o.pos.x-bx0, oy = o.pos.y-by0, al = ox*fx + oy*fy, pp = ox*fy - oy*fx;
+            if (al > -5 && al < 75 && Math.abs(pp) < o.radius + rb + 8 && (!frontBlock || al < frontBlock.al)) frontBlock = { al: al, pp: pp, fx: fx, fy: fy };
+          });
+        })();
+        if (frontBlock){
+          opts.forEach(function(o){ if (o.n==="tiro" && !o.now) o.v *= 0.35; });
+          var sideG = frontBlock.pp > 0 ? -1 : 1, angG = sideG*1.15, cg = Math.cos(angG), sg = Math.sin(angG);
+          var gxv = frontBlock.fx*cg - frontBlock.fy*sg, gyv = frontBlock.fx*sg + frontBlock.fy*cg;
+          if (Math.abs(by0 + gyv*60) > Hb-15){ angG = -angG; cg = Math.cos(angG); sg = Math.sin(angG); gxv = frontBlock.fx*cg - frontBlock.fy*sg; gyv = frontBlock.fx*sg + frontBlock.fy*cg; }
+          opts.push({ n: "gambeta", v: 0.66, gx: gxv, gy: gyv });
+        }
+        // defensor de campo más cercano (sin contar al arquero parado en su arco)
+        var nearField = 1e9;
+        opps.forEach(function(o){
+          var gl0 = Math.abs((o.pos.x-T.x)*fwdx + (o.pos.y-T.y)*fwdy), inGoal = gl0 < 90 && len(o.pos.x-T.x, o.pos.y-T.y) < 160;
+          if (!inGoal) nearField = Math.min(nearField, len(o.pos.x-bx0, o.pos.y-by0) - o.radius - rb);
         });
+        if (goalD < 340) vDrib -= 0.45;                                  // frente al arco: definir
+        else if (goalD < 650){
+          if (nearField > 120 && shot.safe < 0 && goalD > 480) vDrib = 0.62; // nadie cerca y lejos: acercarse un poco antes de tirar
+          else vDrib -= 0.32;                                            // con marca encima: patear (como los jugadores reales)
+        }
+        opts.push({ n: "llevar", v: vDrib });
+        if (ballProg < fwl*0.35 && nearOpp < 70){
+          var cx = fwdx, cy = fwdy; if (nearOppDisc){ var qx = B.x-nearOppDisc.pos.x, qy = B.y-nearOppDisc.pos.y, ql = len(qx, qy) || 1; cx += qx/ql*0.7; cy += qy/ql*0.7; }
+          var cl = len(cx, cy) || 1;
+          opts.push({ n: "despeje", v: 0.62 + alignBonus(cx, cy), x: bx0 + cx/cl*300, y: by0 + cy/cl*300, tol: 0.6 });
+        }
+        var ownThird = ballProg < fwl*0.32;
+        if (ownThird){
+          // cerca de nuestro arco: nada de acomodarse; despejar o pasar rápido (lo que hacen los jugadores)
+          opts.forEach(function(o){ if (o.n==="llevar") o.v = nearOpp > 150 ? 0.35 : 0.1; if (o.n==="pase") o.tol = Math.min(o.tol, 0.85); });
+          var dcx = fwdx, dcy = fwdy; if (nearOppDisc){ var qx2 = B.x-nearOppDisc.pos.x, qy2 = B.y-nearOppDisc.pos.y, ql2 = len(qx2, qy2) || 1; dcx += qx2/ql2*0.6; dcy += qy2/ql2*0.6; }
+          var dcl = len(dcx, dcy) || 1;
+          opts.push({ n: "despeje", v: nearOpp < 90 ? 0.78 : 0.5, x: bx0 + dcx/dcl*300, y: by0 + dcy/dcl*300, tol: 0.35 });
+        }
+        if (plan==="pase"){ opts.forEach(function(o){ if (o.n==="pase") o.v += 0.5; }); }
+        if (plan==="pared" && !ownThird){ var A2 = aimGoal(bx0, by0), side = by0 >= 0 ? 1 : -1, wy = side*(Hb - rb); if (Math.abs(A2.x-bx0) > 60) opts.push({ n: "pared", v: 1.5, x: A2.x, y: 2*wy - A2.y, tol: 0.92 }); }
+        if (plan==="ole"){ opts.forEach(function(o){ if (o.n==="llevar") o.v += 1.0; }); }
+        // elegir, con un poco de memoria para no cambiar de idea a cada tick
+        var best = opts[0];
+        opts.forEach(function(o){ var v = o.v + (action && action.n===o.n ? 0.08 : 0); if (v > best.v + (action && action.n===best.n ? 0.08 : 0)) best = o; });
+        if (!action || action.n!==best.n) actionTicks = 0; else actionTicks++;
+        action = best; act = best.n;
+
+        var sx, sy;
+        if (best.n==="gambeta"){ sx = best.gx; sy = best.gy; }
+        else if (best.n==="llevar"){
+          // llevarla: hacia el arco, alejándola del rival más cercano
+          sx = T.x-bx0; sy = T.y-by0; var sl0 = len(sx, sy) || 1; sx /= sl0; sy /= sl0;
+          if (nearOppDisc && nearOpp < 110){ var ox = bx0-nearOppDisc.pos.x, oy = by0-nearOppDisc.pos.y, ol = len(ox, oy) || 1; sx += ox/ol*0.9; sy += oy/ol*0.9; }
+          if (by0 > Hb-35 && sy > 0) sy = -0.2; else if (by0 < -Hb+35 && sy < 0) sy = 0.2;
+          var sl1 = len(sx, sy) || 1; sx /= sl1; sy /= sl1;
+        }
+        else { sx = best.x-bx0; sy = best.y-by0; var sl2 = len(sx, sy) || 1; sx /= sl2; sy /= sl2; wantKick = true; kickTol = best.tol; }
+        kickDir = { x: sx, y: sy };
+
+        // llegar a la pelota por detrás según la dirección elegida (en curva, sin frenar)
+        var tbx = bx0-pos.x, tby = by0-pos.y, tbl = len(tbx, tby) || 1, align = (tbx*sx + tby*sy)/tbl;
+        var push = (best.n==="llevar" || best.n==="gambeta") ? 5 : 8;
+        // ángulo de contacto real (jugador→pelota) respecto de la dirección elegida
+        var cdx = B.x-pos.x, cdy = B.y-pos.y, cdl = len(cdx, cdy) || 1, contact = (cdx*sx + cdy*sy)/cdl;
+        if (wantKick && gapNow < 25 && contact < kickTol && contact > 0.2){
+          // casi alineado pero no lo suficiente: correrse al punto exacto detrás de la pelota (paso corto, sin empujarla)
+          // con la pelota en movimiento, apuntar a donde va a estar en unos ticks
+          var bpx = B.x + ball.speed.x*8, bpy = B.y + ball.speed.y*8;
+          tx = bpx - sx*(reach + 8); ty = bpy - sy*(reach + 8); sprint = false;
+        }
+        else if (contact < 0.25 && gapNow < 14){
+          // del lado equivocado y pegado a la pelota: salir por el costado sin tocarla (no empujarla hacia atrás)
+          var pxs = -sy, pys = sx, sds = ((pos.x-B.x)*pxs + (pos.y-B.y)*pys) >= 0 ? 1 : -1;
+          tx = B.x + pxs*sds*(reach + 16) - sx*(reach*0.6); ty = B.y + pys*sds*(reach + 16) - sy*(reach*0.6); sprint = false;
+        }
+        else if (align > 0.85 || tbl < reach + 3){ tx = bx0 + sx*push; ty = by0 + sy*push; sprint = true; }
+        else {
+          var pxv = -sy, pyv = sx, sd = ((pos.x-bx0)*pxv + (pos.y-by0)*pyv) >= 0 ? 1 : -1;
+          var mis = (1 - align)/2;
+          var back = (reach + 4) + mis*(reach + 26), lat = mis > 0.45 ? (reach + 12)*Math.min(1, (mis-0.45)*3) : 0;
+          tx = bx0 - sx*back + pxv*sd*lat; ty = by0 - sy*back + pyv*sd*lat;
+          sprint = tbl > reach + 50;
+        }
+        if (receiving && myT < HZ){
+          // pelota rápida que viene: ponerse en su camino para recibirla (después se decide qué hacer)
+          var Ir = pts[Math.min(myT + 2, HZ-1)];
+          tx = Ir.x; ty = Ir.y; sprint = true; act = "recibir";
+        }
+        // presionado y mal acomodado para la jugada elegida: tocarla igual hacia adelante (como hacen los jugadores)
+        if (wantKick && nearOpp < 30 && gapNow < 6){ kickTol = Math.min(kickTol, 0.5); }
       }
 
-      // trabados: la pelota casi no se movió en ~1 s y estamos encima
-      hist.push({ x: ball.pos.x, y: ball.pos.y }); if (hist.length > 60) hist.shift();
-      var h0 = hist[0], still = hist.length >= 60 && len(ball.pos.x-h0.x, ball.pos.y-h0.y) < 18;
+      // ---- trabados ----
+      hist.push({ x: B.x, y: B.y }); if (hist.length > 60) hist.shift();
+      var h0 = hist[0], still = hist.length >= 60 && len(B.x-h0.x, B.y-h0.y) < 18;
       if (still && gapNow < 16) stuck++; else stuck = Math.max(0, stuck-3);
-      if (stuck > 10 && stuck <= 60 && !passT){
-        var ang = stuckSide*1.1, c = Math.cos(ang), sn = Math.sin(ang), nx = sx*c - sy*sn, ny = sx*sn + sy*c; sx = nx; sy = ny;
-      }
       if (stuck > 60){ stuck = 0; stuckSide = -stuckSide; retreat = 45; hist = []; }
       if (retreat > 0) retreat--;
+      if (stuck > 25 && retreat===0 && engage){ tx = B.x; ty = B.y; sprint = true; wantKick = true; kickTol = -0.2; }
 
-      // ---- a dónde ir según el modo ----
-      var engage, tx, ty, sprint = false, coverF = ballProg > fwl*0.5 ? 0.35 : 0.5;
-      if (modo==="arquero") engage = ownDist < Wb*0.4 && myT <= oppBest + 10 && myT <= mateBest + 4;
-      else if (modo==="defensor"){ engage = ballProg < fwl*0.55 && myT < mateBest + 8; coverF = Math.min(coverF, 0.3); }
-      else engage = myT <= mateBest + 8;
-      if (modo==="1v1") engage = true;
-      if (retreat > 0) engage = false;
-
-      if (!engage){
-        if (modo==="arquero"){
-          // pararse en el arco, a la altura por la que va a llegar la pelota
-          var gy0 = Math.min(O.p0.y, O.p1.y), gy1 = Math.max(O.p0.y, O.p1.y), cross = ball.pos.y;
-          for (var k=0;k<pts.length;k++){ if ((pts[k].x-O.x)*fwdx + (pts[k].y-O.y)*fwdy < r*2){ cross = pts[k].y; break; } }
-          tx = O.x + fwdx*(r+10); ty = clamp(cross*0.85 + ball.pos.y*0.15, gy0 + r*0.6, gy1 - r*0.6);
-          sprint = Math.abs(ty-pos.y) > 25;
-        }
-        else {
-          tx = O.x + (ball.pos.x-O.x)*coverF; ty = O.y + (ball.pos.y-O.y)*coverF*0.8;
-          if (modo==="defensor"){ var p2 = (tx-O.x)*fwdx + (ty-O.y)*fwdy; if (p2 > fwl*0.45){ tx -= fwdx*(p2-fwl*0.45); ty -= fwdy*(p2-fwl*0.45); } }
-        }
-      }
-      else {
-        // acercarse a la pelota en curva (sin frenar): el punto de llegada se va corriendo
-        // hacia atrás de la pelota según qué tan mal alineados estemos con la dirección del tiro
-        var push = plan==="ole" ? 3 : 6;
-        var tbx = I.x-pos.x, tby = I.y-pos.y, tbl = len(tbx, tby) || 1, align = (tbx*sx + tby*sy)/tbl;
-        if (align > 0.85 || tbl < reach + 3){ tx = I.x + sx*push; ty = I.y + sy*push; sprint = plan!=="ole"; }
-        else {
-          var px = -sy, py = sx, side = ((pos.x-I.x)*px + (pos.y-I.y)*py) >= 0 ? 1 : -1;
-          var mis = (1 - align)/2;                            // 0 = alineados … 1 = del lado contrario
-          var back = (reach + 4) + mis*(reach + 30), lat = mis > 0.45 ? (reach + 14)*Math.min(1, (mis-0.45)*3) : 0;
-          tx = I.x - sx*back + px*side*lat; ty = I.y - sy*back + py*side*lat;
-          sprint = tbl > reach + 60;                            // lejos: a fondo; cerca: frenar lo justo
-        }
-        if (modo==="1v1" && oppBest + 3 < myT && !passT){
-          // 1v1: el rival llega primero → marcarlo de frente, entre la pelota y el arco,
-          // cerca para tapar el tiro y quitársela apenas se le escape
-          var gx1 = ball.pos.x-O.x, gy1 = ball.pos.y-O.y, gl1 = len(gx1, gy1) || 1;
-          var k1 = clamp(gl1*0.3, reach + 14, 75);
-          tx = ball.pos.x - gx1/gl1*k1; ty = ball.pos.y - gy1/gl1*k1; sprint = len(tx-pos.x, ty-pos.y) > 40;
-          if (bs > 1.2){ var into = (ball.speed.x*(pos.x-ball.pos.x) + ball.speed.y*(pos.y-ball.pos.y)) > 0; if (into && oppBest > 3){ tx = I.x; ty = I.y; sprint = true; } }
-        }
-        else if (oppBest + 20 < myT){
-          var gx = ball.pos.x-O.x, gy = ball.pos.y-O.y, gl = len(gx, gy) || 1, k2 = Math.min(gl*0.5, 90);
-          tx = ball.pos.x - gx/gl*k2; ty = ball.pos.y - gy/gl*k2; sprint = false;
-        }
-        if (passT && gapNow < 60){
-          // pase: ubicarse exactamente detrás de la pelota en la línea del pase y recién ahí tocarla
-          var qx = passT.x-ball.pos.x, qy = passT.y-ball.pos.y, ql = len(qx, qy) || 1; qx /= ql; qy /= ql;
-          var hx = ball.pos.x-pos.x, hy = ball.pos.y-pos.y, hl = len(hx, hy) || 1, al2 = (hx*qx + hy*qy)/hl;
-          if (al2 > 0.985){ tx = ball.pos.x + qx*8; ty = ball.pos.y + qy*8; sprint = false; }
-          else {
-            var bk = reach + 3 + (1-al2)*25, pqx = -qy, pqy = qx, sd = ((pos.x-ball.pos.x)*pqx + (pos.y-ball.pos.y)*pqy) >= 0 ? 1 : -1;
-            tx = ball.pos.x - qx*bk + (al2 < 0.3 ? pqx*sd*(reach+10) : 0); ty = ball.pos.y - qy*bk + (al2 < 0.3 ? pqy*sd*(reach+10) : 0);
-            sprint = false;
-          }
-        }
-        if (stuck > 25 && retreat===0){ tx = ball.pos.x; ty = ball.pos.y; sprint = true; }
-      }
       tx = clamp(tx, -Wb-20, Wb+20); ty = clamp(ty, -Hb-20, Hb+20);
 
-      // ---- movimiento: probar las 9 teclas con la física de Haxball y elegir la mejor ----
-      // velocidad deseada: a fondo hacia el objetivo, frenando solo lo justo para no pasarse
+      // ---- movimiento: rumbo sostenido en carrera; control fino cerca ----
       var acc = vmax*(1-DAMP)/DAMP, dx = tx-pos.x, dy = ty-pos.y, dl = len(dx, dy);
       var vt = sprint ? vmax : Math.min(vmax, Math.sqrt(2*acc*1.6*Math.max(0, dl-1)));
-      if (plan==="ole" && engage) vt = Math.min(vt, vmax*0.75);
+      if (plan==="ole" && act==="llevar") vt = Math.min(vt, vmax*0.75);
       var wx = dl > 0.5 ? dx/dl*vt : 0, wy = dl > 0.5 ? dy/dl*vt : 0;
       var bestC = 1e9, mx = 0, my = 0, DIRS = [[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1]];
-      if (dl > 55 && vt >= vmax*0.9 && (sprint || dl > 120) && !(passT && gapNow < 80)){
-        // en carrera: elegir una de las 8 direcciones y sostenerla (sin zigzag); se corrige un poco
-        // la velocidad lateral que traemos, y se cambia de rumbo solo si el objetivo se va de verdad
+      if (dl > 55 && vt >= vmax*0.9 && (sprint || dl > 120)){
         var hx = wx + (wx-vel.x)*0.5, hy = wy + (wy-vel.y)*0.5, ang = Math.atan2(hy, hx);
         var best8 = ((Math.round(ang/(Math.PI/4)) % 8) + 8) % 8;
         if (cruise >= 0){
           var ca = Math.atan2(DIRS[cruise][1], DIRS[cruise][0]), dif = Math.abs(Math.atan2(Math.sin(ang-ca), Math.cos(ang-ca)));
-          if (dif < Math.PI/8 + 0.28) best8 = cruise;   // 22,5° + ~16° de margen
+          if (dif < Math.PI/8 + 0.28) best8 = cruise;
         }
         cruise = best8; mx = DIRS[best8][0]; my = DIRS[best8][1]; bestC = -1;
       }
       else cruise = -1;
       if (bestC >= 0) for (var ix=-1; ix<=1; ix++) for (var iy=-1; iy<=1; iy++){
-        var n = (ix && iy) ? Math.SQRT1_2 : 1;
-        var nvx = (vel.x + ix*n*acc)*DAMP, nvy = (vel.y + iy*n*acc)*DAMP;
-        var cst = len(nvx-wx, nvy-wy);
-        if (ix===prevIn.x && iy===prevIn.y && (ix || iy)) cst -= acc*0.35; // un poco de inercia: evita cambiar de tecla por nada
+        var nrm = (ix && iy) ? Math.SQRT1_2 : 1;
+        var nvx = (vel.x + ix*nrm*acc)*DAMP, nvy = (vel.y + iy*nrm*acc)*DAMP, cst = len(nvx-wx, nvy-wy);
+        if (ix===prevIn.x && iy===prevIn.y && (ix || iy)) cst -= acc*0.35;
         if (cst < bestC){ bestC = cst; mx = ix; my = iy; }
       }
       var dirCode = (mx+1)*3 + (my+1);
       if (dirCode===heldDir) heldTicks++; else { heldDir = dirCode; heldTicks = 0; }
       prevIn = { x: mx, y: my };
 
-      // ---- patear ----
-      var bdx = ball.pos.x-pos.x, bdy = ball.pos.y-pos.y, bl = len(bdx, bdy), kick = false;
-      if (kickCooldown===0 && bl - reach < 5){
-        var dirOk = (bdx*sx + bdy*sy)/(bl||1);
-        if (passT){ var qx = passT.x-ball.pos.x, qy = passT.y-ball.pos.y, ql = len(qx, qy) || 1; dirOk = (bdx*qx + bdy*qy)/((bl||1)*ql); }
-        var towardOwn = (bdx*(O.x-ball.pos.x) + bdy*(O.y-ball.pos.y)) > 0 && len(O.x-ball.pos.x, O.y-ball.pos.y) < Wb*0.6;
-        kick = (dirOk > (passT ? 0.985 : strict ? 0.8 : 0.55) && !towardOwn && !blocked && !noKick) || (stuck > 25 && !towardOwn);
+      // ---- patear: la pelota está al alcance y sale para el lado elegido ----
+      var bdx = B.x-pos.x, bdy = B.y-pos.y, bl = len(bdx, bdy), kick = false;
+      if (kickCooldown===0 && wantKick && kickDir && bl - reach < 4){
+        var dirOk = (bdx*kickDir.x + bdy*kickDir.y)/(bl||1);
+        var towardOwn = (bdx*(O.x-B.x) + bdy*(O.y-B.y)) > 0 && len(O.x-B.x, O.y-B.y) < Wb*0.5 && dirOk < 0.95;
+        kick = dirOk > kickTol && !towardOwn;
       }
       if (kick){ kickHeld++; if (kickHeld > 4){ kick = false; kickHeld = 0; } } else kickHeld = 0;
-      if (kick && poss && (plan==="pase" || plan==="pared")) poss.done = plan;
+      if (kick && poss && poss.plan!=="auto" && poss.plan!=="ole") poss.plan = "auto";
       lastKick = kick;
-      return { x: mx, y: my, kick: kick, plan: plan, engage: engage, passT: passT };
+      return { x: mx, y: my, kick: kick, plan: plan, act: act, engage: !!engage };
+
+      // ---- lugar en la formación aprendida ----
+      function slotTarget(){
+        // quién va a la pelota en mi equipo (el que llega primero); el resto se reparte los lugares
+        var all = [{ id: myId, d: md, t: myT }].concat(mates);
+        var presser = all[0]; all.forEach(function(a){ if (a.t < presser.t || (a.t===presser.t && a.id < presser.id)) presser = a; });
+        var off = all.filter(function(a){ return a!==presser; });
+        var ub = sgn*B.x/Wb, vb = sgn*B.y/Hb, ps = possState;
+        // interpolación entre celdas vecinas
+        var fu = clamp((ub+1)/2*FU - 0.5, 0, FU-1), fv = clamp((vb+1)/2*FV - 0.5, 0, FV-1);
+        var u0 = Math.floor(fu), v0 = Math.floor(fv), u1 = Math.min(FU-1, u0+1), v1 = Math.min(FV-1, v0+1), au = fu-u0, av = fv-v0;
+        function cell(iu, iv){ return FORM[iu+","+iv+","+ps]; }
+        var c00 = cell(u0, v0), c10 = cell(u1, v0), c01 = cell(u0, v1), c11 = cell(u1, v1), slots = [];
+        for (var s=0;s<4;s++){
+          var du = (c00[2*s]*(1-au) + c10[2*s]*au)*(1-av) + (c01[2*s]*(1-au) + c11[2*s]*au)*av;
+          var dv = (c00[2*s+1]*(1-au) + c10[2*s+1]*au)*(1-av) + (c01[2*s+1]*(1-au) + c11[2*s+1]*au)*av;
+          var sx2 = sgn*(ub+du)*Wb, sy2 = sgn*(vb+dv)*Hb;
+          slots.push({ x: clamp(sx2, -Wb+25, Wb-25), y: clamp(sy2, -Hb+20, Hb-20) });
+        }
+        if (off.length <= 2){
+          // equipos chicos (x2, x3): uno cubre como último hombre y el otro apoya
+          var odx = B.x-O.x, ody = B.y-O.y, odl = len(odx, ody) || 1;
+          var cd = clamp(odl*0.33, r*2.5, Wb*0.32);
+          var cover = { x: O.x + odx/odl*cd, y: clamp(O.y + ody/odl*cd, -Hb+20, Hb-20) };
+          var latSide = B.y > 0 ? -1 : 1, sup;
+          if (ps===0) sup = { x: B.x + fwdx*Wb*0.22, y: clamp(B.y*0.3 + latSide*Hb*0.45, -Hb+25, Hb-25) };
+          else sup = { x: B.x - odx/odl*Math.min(odl*0.45, Wb*0.45), y: clamp(B.y - ody/odl*Math.min(odl*0.45, Wb*0.45) + latSide*Hb*0.18, -Hb+25, Hb-25) };
+          sup.x = clamp(sup.x, -Wb+25, Wb-25);
+          slots = [cover, sup, cover, sup];
+          if (off.length===0) return cover;
+          if (off.length===1) return (ps===0 && ballProg > fwl*0.5 && off[0].id!==myId) ? sup : (off[0].id===myId && ps===0 && ballProg > fwl*0.5 ? sup : cover);
+          var a0 = off[0].d.pos, a1 = off[1].d.pos;
+          var c01 = len(a0.x-cover.x, a0.y-cover.y) + len(a1.x-sup.x, a1.y-sup.y), c10 = len(a0.x-sup.x, a0.y-sup.y) + len(a1.x-cover.x, a1.y-cover.y);
+          if (mySlot===0) c01 *= off[0].id===myId ? 0.85 : 1; 
+          var firstIsCover = c01 <= c10;
+          var iAmFirst = off[0].id===myId;
+          mySlot = (iAmFirst===firstIsCover) ? 0 : 1;
+          return mySlot===0 ? cover : sup;
+        }
+        // último hombre: si la pelota no es nuestra, el lugar más atrasado no se aleja demasiado del arco
+        // (el límite depende del tamaño real de la cancha: en canchas chicas los tiros llegan desde cualquier lado)
+        {
+          var lastMax = ps!==0 ? clamp(Wb*0.3, 100, 450) : clamp(Wb*0.6, 150, 650), deep = 0, dd0 = 1e9;
+          for (var q0=0; q0<4; q0++){ var pq0 = (slots[q0].x-O.x)*fwdx + (slots[q0].y-O.y)*fwdy; if (pq0 < dd0){ dd0 = pq0; deep = q0; } }
+          if (dd0 > lastMax){ slots[deep].x -= fwdx*(dd0-lastMax); slots[deep].y = slots[deep].y*0.5 + (O.y + (B.y-O.y)*0.3)*0.5; }
+        }
+        // reparto de lugares: el de menor distancia total (cada uno un lugar distinto)
+        var m = Math.min(off.length, 4), bestCost = 1e18, bestAsg = null;
+        var idx = [0,1,2,3];
+        (function perm(k, used, asg, cost){
+          if (cost >= bestCost) return;
+          if (k===m){ bestCost = cost; bestAsg = asg.slice(); return; }
+          for (var q=0;q<4;q++){ if (used & (1<<q)) continue;
+            var pl = off[k].d.pos, c = (pl.x-slots[q].x)*(pl.x-slots[q].x) + (pl.y-slots[q].y)*(pl.y-slots[q].y);
+            if (off[k].id===myId && q===mySlot) c *= 0.7;                 // seguir en mi lugar si no hay motivo claro
+            asg[k] = q; perm(k+1, used | (1<<q), asg, cost + c); }
+        })(0, 0, [], 0);
+        var myIdx = -1; for (var z=0; z<off.length; z++) if (off[z].id===myId) myIdx = z;
+        if (myIdx < 0) return { x: pos.x, y: pos.y };
+        if (myIdx >= m || !bestAsg){
+          // más de 4 compañeros sin pelota (canchas x6, x7): cubrir entre la pelota y el arco, abierto a un costado
+          var lat = ((myIdx % 2) ? 1 : -1)*Hb*0.35;
+          return { x: O.x + (B.x-O.x)*0.4, y: clamp(O.y + (B.y-O.y)*0.4 + lat, -Hb+20, Hb-20) };
+        }
+        mySlot = bestAsg[myIdx];
+        return slots[mySlot];
+      }
     }
     return { decide: decide, notifyKick: function(){ kickCooldown = 5; }, setRandom: function(f){ rnd = f; } };
   }
@@ -525,7 +695,8 @@ module.exports = function(API){
     if (!active || !brain) return;
     var v = view(), me = myPlayer();
     if (!v || !me) return;
-    var d = brain.decide(v, me.id);
+    var d = null;
+    try { d = brain.decide(v, me.id); } catch(e){ try { console.log("[PilotoIA] error interno:", e && e.message); } catch(_){} d = null; }
     if (!d) return; // espectador o sin disco
     that.room.setKeyState(Utils.keyState(d.x, d.y, d.kick));
   };
